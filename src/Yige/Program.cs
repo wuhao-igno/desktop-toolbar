@@ -39,10 +39,16 @@ internal static class Program
 #if YIGE_SMOKE
             if (args.Length==1 && args[0]=="--child")
             {
-                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "launched.txt"), "ok");
+                var mode = Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE");
+                var report = Path.Combine(AppContext.BaseDirectory, "launched.txt");
+                File.WriteAllText(report + ".tmp",
+                    string.IsNullOrEmpty(mode) ? "ok" : "子进程继承了 ELECTRON_RUN_AS_NODE");
+                File.Move(report + ".tmp", report);
                 return 0;
             }
 #endif
+            // 从 Electron 开发工具启动时，避免让后续桌面应用误入 Node.js 模式。仅修改本进程。
+            Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", null, EnvironmentVariableTarget.Process);
             Initial = args.FirstOrDefault() ?? "";
             using var mutex = new Mutex(true, @"Local\" + Channel, out var first);
             if (!first)

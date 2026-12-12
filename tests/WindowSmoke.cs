@@ -51,7 +51,10 @@ internal sealed partial class PanelWindow
             Home();
             await Task.Delay(100);
             Launch(Items[0],tiles[0]);
-            await Until(()=>File.Exists(Path.Combine(AppContext.BaseDirectory,"launched.txt")),"从独立副本启动");
+            var launched=Path.Combine(AppContext.BaseDirectory,"launched.txt");
+            await Until(()=>File.Exists(launched),"从独立副本启动");
+            var result=File.ReadAllText(launched);
+            if(result!="ok")throw new Exception(result);
             if(visible || new Library(Program.Data).Groups[0].Items.Count!=1)throw new Exception("收起或重新读取失败");
             File.WriteAllText(file,"原生窗口验收通过：打开候选、应用库搜索、预览去重、独立副本、整理、启动、收起、重新读取。");
         }

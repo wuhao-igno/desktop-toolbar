@@ -32,8 +32,13 @@ try {
   else if(task==="smoke"){
     const dest=join(tmp,"app");
     compile("build","src/Yige","-c","Release","-p:YigeSmoke=true","-p:BaseOutputPath="+tmp+"/bin/","-o",dest);
+    // 模拟从 Electron 开发工具启动一格，检查该工具的运行模式是否泄漏给下游应用。
+    Object.assign(env, { ELECTRON_RUN_AS_NODE: "1" });
     try {run(join(dest,"Yige.exe"));} catch(e){if(existsSync(join(tmp,"error.txt")))console.error(await Bun.file(join(tmp,"error.txt")).text());throw e;}
-    if(!existsSync(join(dest,"pass.txt")))throw Error("窗口验收没有完成");
+    if(!existsSync(join(dest,"pass.txt"))){
+      const report=Bun.file(env.YIGE_SMOKE_REPORT);
+      throw Error(await report.exists()?await report.text():"窗口验收没有完成");
+    }
     console.log(await Bun.file(join(dest,"pass.txt")).text());
   } else if(task==="test") {
     compile("build","tests","-c","Release");
