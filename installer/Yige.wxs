@@ -1,0 +1,49 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="一格" Manufacturer="Yige" Version="$(var.ProductVersion)"
+           UpgradeCode="2A9E9E9A-F620-4591-A025-711C1CF78AE0"
+           Scope="perUser" Language="2052" Codepage="936" InstallerVersion="500">
+    <SummaryInformation Description="一格 · 任务栏应用收纳" Codepage="936" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="已安装较新版本的一格。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+    <Icon Id="Yige.ico" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="Yige.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Yige" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- 在移除旧版本之前读取自启偏好，升级或修复时不重新开启已关闭的自启。 -->
+    <Property Id="YIGE_PREVIOUS_RUN" Secure="yes">
+      <RegistrySearch Id="SearchRun" Root="HKCU"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Yige"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="YigeRunCommand" Value="&quot;[INSTALLFOLDER]Yige.exe&quot; --background"
+                 After="CostFinalize" Sequence="execute"
+                 Condition="YIGE_PREVIOUS_RUN OR (NOT Installed AND NOT WIX_UPGRADE_DETECTED)" />
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="ShellEntry" Guid="8B921DED-298D-4B9F-9039-1F557309A5B7">
+        <Shortcut Id="StartMenuYige" Name="一格" Target="[INSTALLFOLDER]Yige.exe"
+                  Description="从任务栏打开常用应用" WorkingDirectory="INSTALLFOLDER"
+                  Icon="Yige.ico" IconIndex="0">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="Yige.DesktopToolbar" />
+        </Shortcut>
+        <!-- Windows Installer 只回收空目录。 -->
+        <RemoveFolder Id="RemoveEmptyPrograms" Directory="UserPrograms" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Yige\Installer" Name="Shortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="Yige" Type="string" Value="[YigeRunCommand]" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="一格" Level="1">
+      <ComponentRef Id="ShellEntry" />
+      <ComponentGroupRef Id="YigePayload" />
+    </Feature>
+  </Package>
+</Wix>

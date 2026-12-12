@@ -1,0 +1,12 @@
+/.tools/
+/.artifacts/taskbar/
+/.artifacts/verification/
+/out/
+/tmp/
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.log
+*.pfx

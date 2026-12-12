@@ -1,0 +1,30 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <OutputName>Yige</OutputName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <!-- ICE91 仅提醒文件不会复制给其他用户。本产品限定每用户安装。
+         ICE03 由下方目标单独执行，限定可接受的 WinUI 语言表差异。 -->
+    <SuppressIces>ICE91;ICE03</SuppressIces>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildThisFileDirectory)..\out\publish</PublishDir>
+    <AppIcon Condition="'$(AppIcon)' == ''">$(MSBuildThisFileDirectory)..\src\Yige\Assets\Yige.ico</AppIcon>
+    <DefineConstants>ProductVersion=$(ProductVersion);AppIcon=$(AppIcon);PublishDir=$(PublishDir)</DefineConstants>
+    <HarvestedFile>$(BaseIntermediateOutputPath)$(Configuration)\YigePayload.wxs</HarvestedFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Yige.wxs" />
+    <Compile Include="$(HarvestedFile)" />
+  </ItemGroup>
+  <Target Name="HarvestYige" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(PublishDir)\Yige.exe')" Text="找不到 Yige.exe，请先发布 x64 应用。" />
+    <Error Condition="!Exists('$(AppIcon)')" Text="找不到一格图标。" />
+    <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8"
+          Command="bun &quot;$(MSBuildThisFileDirectory)harvest.ts&quot; &quot;$(PublishDir)\.&quot; &quot;$(HarvestedFile)&quot;" />
+  </Target>
+  <Target Name="ValidateLanguages" AfterTargets="Build">
+    <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8"
+          Command="bun &quot;$(MSBuildThisFileDirectory)validate.ts&quot; &quot;$(WixBinDir)wix.dll&quot; &quot;$(TargetPath)&quot; &quot;$(HarvestedFile)&quot;" />
+  </Target>
+</Project>
