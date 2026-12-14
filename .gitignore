@@ -1,4 +1,5 @@
 /.tools/
+/.acl-recovery/
 /.artifacts/taskbar/
 /.artifacts/verification/
 /out/
@@ -9,4 +10,5 @@
 *.user
 *.suo
 *.log
+*.tmp
 *.pfx

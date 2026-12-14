@@ -28,9 +28,10 @@
 
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="ShellEntry" Guid="8B921DED-298D-4B9F-9039-1F557309A5B7">
+        <!-- 不绑定 MSI Icon 表，让快捷方式直接从固定路径的 Yige.exe 读取内嵌图标，
+             避免 MajorUpgrade 更换 ProductCode 后删除旧图标缓存导致任务栏固定副本丢图标。 -->
         <Shortcut Id="StartMenuYige" Name="一格" Target="[INSTALLFOLDER]Yige.exe"
-                  Description="从任务栏打开常用应用" WorkingDirectory="INSTALLFOLDER"
-                  Icon="Yige.ico" IconIndex="0">
+                  Description="从任务栏打开常用应用" WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="Yige.DesktopToolbar" />
         </Shortcut>
         <!-- Windows Installer 只回收空目录。 -->

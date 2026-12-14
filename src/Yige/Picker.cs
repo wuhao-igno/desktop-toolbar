@@ -75,7 +75,7 @@ internal sealed partial class PanelWindow
     {
         if (busy) return;
         if (!picking) { checks.Clear(); replacement = replaceId; pins = null; all = null; }
-        picking = true; edit = false; candidates = [];
+        picking = true; edit = false; inPresets = false; candidates = [];
         Reset();
         var token = lifetime.Token;
         Fit(514, 554);
@@ -222,7 +222,7 @@ internal sealed partial class PanelWindow
 
     void ExternalOver(object sender, DragEventArgs e)
     {
-        if (!busy && e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (!busy && !inPresets && e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
             e.DragUIOverride.Caption = "预览要加入的应用";
@@ -232,7 +232,7 @@ internal sealed partial class PanelWindow
 
     async void ExternalDrop(object sender, DragEventArgs e)
     {
-        if (busy || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (busy || inPresets || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         e.Handled = true;
         var hold = e.GetDeferral();
         try

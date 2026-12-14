@@ -9,6 +9,8 @@ using Windows.Graphics.Imaging;
 
 namespace Yige;
 
+internal sealed record LaunchPlan(string Target, string Arguments, string WorkingDirectory, ProcessWindowStyle WindowStyle);
+
 public sealed class Launcher(string dataDir)
 {
     private static readonly StringComparison IgnoreCase = StringComparison.OrdinalIgnoreCase;
@@ -128,7 +130,7 @@ public sealed class Launcher(string dataDir)
         {
             try
             {
-                (target, args, work) = ReadLink(path);
+                (target, args, work, _) = ReadLink(path);
                 if (AppId.IsMatch(target)) return Package(name, target);
                 target = LocalPath(target);
                 if (!string.IsNullOrWhiteSpace(work)) work = LocalPath(work);
@@ -153,7 +155,7 @@ public sealed class Launcher(string dataDir)
         return new Entry(Guid.NewGuid().ToString("N"), name, link ? "lnk" : "exe", path, key) { DisplayTarget = target };
     }
 
-    private static (string Target, string Args, string Work) ReadLink(string path)
+    private static (string Target, string Args, string Work, int ShowCmd) ReadLink(string path)
     {
         // 在交给系统解析前拒绝显式要求以其他身份运行的快捷方式。
         Span<byte> header = stackalloc byte[24];
@@ -175,6 +177,7 @@ public sealed class Launcher(string dataDir)
             link.GetPath(target, target.Capacity, 0, 4); // SLGP_RAWPATH，不触发交互式目标查找。
             link.GetArguments(args, args.Capacity);
             link.GetWorkingDirectory(work, work.Capacity);
+            link.GetShowCmd(out int showCmd);
             if (target.Length == 0)
             {
                 // 资源管理器及部分打包应用的任务栏快捷方式只有 Shell 标识，没有文件路径。
@@ -185,13 +188,13 @@ public sealed class Launcher(string dataDir)
                     folder = shell!.NameSpace(Path.GetDirectoryName(path));
                     if (folder != null) item = folder.ParseName(Path.GetFileName(path));
                     string? id = item?.ExtendedProperty("System.AppUserModel.ID");
-                    if (id == "Microsoft.Windows.Explorer") return (Explorer, "", "");
-                    if (id != null && AppId.IsMatch(id)) return (id, "", "");
+                    if (id == "Microsoft.Windows.Explorer") return (Explorer, "", "", showCmd);
+                    if (id != null && AppId.IsMatch(id)) return (id, "", "", showCmd);
                 }
                 finally { Release(item); Release(folder); Release(shell); }
                 throw new InvalidOperationException("此快捷方式未指向可识别的应用，请从应用库添加。");
             }
-            return (target.ToString(), args.ToString(), work.ToString());
+            return (target.ToString(), args.ToString(), work.ToString(), showCmd);
         }
         finally { Release(link); }
     }
@@ -232,11 +235,15 @@ public sealed class Launcher(string dataDir)
             }
             else
             {
-                // 将独立副本交给 Shell 处理，让系统保留参数、工作目录和窗口选项。
-                using var process = Process.Start(new ProcessStartInfo(entry.Target)
+                // 直接启动快捷方式解析出的目标程序，保留参数、工作目录和窗口选项。
+                // 不经由快捷方式副本启动，避免任务栏把 GUID 副本名和空白快捷方式图标当作应用身份。
+                var plan = ResolveLaunch(entry);
+                using var process = Process.Start(new ProcessStartInfo(plan.Target)
                 {
                     UseShellExecute = true,
-                    WorkingDirectory = Path.GetDirectoryName(entry.DisplayTarget)!
+                    WorkingDirectory = plan.WorkingDirectory,
+                    Arguments = plan.Arguments,
+                    WindowStyle = plan.WindowStyle,
                 });
             }
         }
@@ -245,6 +252,26 @@ public sealed class Launcher(string dataDir)
             throw new InvalidOperationException($"无法启动「{entry.Name}」，请确认仍已安装或重新选择。", e);
         }
     }
+
+    internal LaunchPlan ResolveLaunch(Entry entry)
+    {
+        if (entry.Kind != "lnk")
+        {
+            var target = entry.DisplayTarget;
+            return new(target, "", Path.GetDirectoryName(target) ?? "", ProcessWindowStyle.Normal);
+        }
+
+        var (linkTarget, args, work, showCmd) = ReadLink(entry.Target);
+        if (string.IsNullOrWhiteSpace(work)) work = Path.GetDirectoryName(linkTarget) ?? "";
+        return new(linkTarget, args, work, MapWindowStyle(showCmd));
+    }
+
+    private static ProcessWindowStyle MapWindowStyle(int showCmd) => showCmd switch
+    {
+        3 => ProcessWindowStyle.Maximized,
+        2 or 7 => ProcessWindowStyle.Minimized,
+        _ => ProcessWindowStyle.Normal,
+    };
 
     public string? GetIcon(Entry entry)
     {
@@ -320,6 +347,10 @@ public sealed class Launcher(string dataDir)
         void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder work, int count);
         void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string work);
         void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int count);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out short hotkey);
+        void SetHotkey(short hotkey);
+        void GetShowCmd(out int showCmd);
     }
 
     [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

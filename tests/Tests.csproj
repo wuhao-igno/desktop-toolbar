@@ -8,6 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="WindowSmoke.cs" />
-    <Compile Include="../src/Yige/Library.cs;../src/Yige/Entry.cs;../src/Yige/Launcher.cs;../src/Yige/Placement.cs" />
+    <Compile Include="../src/Yige/Library.cs;../src/Yige/Entry.cs;../src/Yige/Launcher.cs;../src/Yige/Placement.cs;../src/Yige/Presets.cs;../src/Yige/FlClashProxy.cs" />
   </ItemGroup>
 </Project>

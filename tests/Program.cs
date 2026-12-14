@@ -15,8 +15,22 @@ internal static class Program
                 if(p.Y<top+16 || p.Y+p.Height!=top+h-16 || p.X<left+16 || p.X+p.Width>left+w-16)
                     throw new Exception("窗口越过工作区");
             }
-            Console.WriteLine("工作区与多屏边界通过");
+            foreach (var (counts, expected) in new (int[], int)[]
+            {
+                ([], 168),
+                ([0, 0, 0], 168),
+                ([1, 2, 5], 84),
+                ([1, 0, 0], 168),
+                ([12, 2, 0], 252),
+                ([2, 18, 7], 336),
+            })
+            {
+                var actual = Placement.HomeArea(counts);
+                if (actual != expected) throw new Exception($"分组高度计算错误：期望 {expected}，实际 {actual}");
+            }
+            Console.WriteLine("工作区与多屏边界及分组固定高度通过");
             LibraryTests.Run(Directory.CreateDirectory(Path.Combine(dir,"library")).FullName);
+            PresetTests.Run(Directory.CreateDirectory(Path.Combine(dir,"presets")).FullName);
             ShellTests.Run(Directory.CreateDirectory(Path.Combine(dir,"shell")).FullName);
             Console.WriteLine("全部通过");
         }

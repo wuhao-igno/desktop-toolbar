@@ -20,6 +20,7 @@ internal sealed partial class PanelWindow : Window
     readonly nint hwnd;
     readonly Library library = new(Program.Data);
     readonly Launcher launcher = new(Program.Data);
+    readonly PresetRunner presets = new();
     readonly Grid root = new() { Padding = new Thickness(16, 14, 16, 14), RowSpacing = 10, AllowDrop = true };
     readonly TextBlock notice = Text("", 12);
     readonly StackPanel header = Row();
@@ -27,7 +28,7 @@ internal sealed partial class PanelWindow : Window
     readonly Grid footer = new();
     readonly List<Button> tiles = [];
     (Native.Rect Work, int X, double Scale) anchor;
-    bool visible, edit, picking, busy, pinMode, exiting;
+    bool visible, edit, picking, busy, pinMode, exiting, inPresets;
     int group, dialogDepth;
     long hiddenAt;
     string? dragging;
@@ -90,6 +91,7 @@ internal sealed partial class PanelWindow : Window
         pinMode = action == 3;
         AppWindow.IsShownInSwitchers = pinMode;
         group = 0;
+        inPresets = false;
         anchor = Native.Anchor();
         visible = true;
         Home(false, pinMode ? "右键任务栏上的一格，选择「固定到任务栏」。" : library.Warning);
@@ -118,7 +120,10 @@ internal sealed partial class PanelWindow : Window
         int Px(int v) => (int)Math.Round(v * anchor.Scale);
         var r = anchor.Work;
         var p = Placement.Fit(r.Left, r.Top, r.Right, r.Bottom, anchor.X, Px(width), Px(height), Px(9));
-        AppWindow.MoveAndResize(new RectInt32(p.X, p.Y, p.Width, p.Height));
+        var target = new RectInt32(p.X, p.Y, p.Width, p.Height);
+        if (AppWindow.Position.X != target.X || AppWindow.Position.Y != target.Y
+            || AppWindow.Size.Width != target.Width || AppWindow.Size.Height != target.Height)
+            AppWindow.MoveAndResize(target);
         ((OverlappedPresenter)AppWindow.Presenter).IsAlwaysOnTop = edit || picking;
     }
 
@@ -188,20 +193,16 @@ internal sealed partial class PanelWindow : Window
     void Home(bool organize = false, string? message = null)
     {
         Reset();
-        edit = organize; picking = false;
+        edit = organize && !inPresets; picking = false;
         group = Math.Clamp(group, 0, library.Groups.Count - 1);
         var tabs = Row(3);
-        for (int i = 0; i < library.Groups.Count; i++)
+        // 视觉顺序：[常用] [预设] [开发] [工具]…
+        Add(library.Groups[0].Name, !inPresets && group == 0, () => { inPresets = false; group = 0; Home(edit); });
+        Add("预设", inPresets, () => { inPresets = true; edit = false; group = 0; Home(); });
+        for (int i = 1; i < library.Groups.Count; i++)
         {
             int index = i;
-            var tab = Btn(library.Groups[i].Name, () => { group = index; Home(edit); });
-            tab.MaxWidth = 108;
-            tab.Content = Text(library.Groups[i].Name, 13, group == index);
-            tab.BorderThickness = new Thickness(0);
-            tab.Background = new SolidColorBrush(group == index ? Color.FromArgb(45, 14, 169, 146) : Microsoft.UI.Colors.Transparent);
-            ToolTipService.SetToolTip(tab, library.Groups[i].Name);
-            AutomationProperties.SetName(tab, library.Groups[i].Name);
-            tabs.Children.Add(tab);
+            Add(library.Groups[i].Name, !inPresets && group == index, () => { inPresets = false; group = index; Home(edit); });
         }
         var tabScroll = new ScrollViewer
         {
@@ -211,40 +212,54 @@ internal sealed partial class PanelWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        var chosen = (Button)tabs.Children[group];
+        // 顶部多了一个「预设」Tab，库分组 i 的视觉下标是 i == 0 ? 0 : i + 1。
+        var chosen = (Button)tabs.Children[inPresets ? 1 : group == 0 ? 0 : group + 1];
         tabScroll.Loaded += (_, _) => chosen.StartBringIntoView();
         header.Children.Add(tabScroll);
-        header.Children.Add(Glyph(edit ? "\uE73E" : "\uE70F", edit ? "完成整理" : "整理应用", () => Home(!edit)));
-        header.Children.Add(Glyph("\uE710", "添加应用", () => Pick(0)));
+        var pencil = Glyph(edit ? "\uE73E" : "\uE70F", edit ? "完成整理" : "整理应用", () => Home(!edit));
+        var plus = Glyph("\uE710", "添加应用", () => Pick(0));
+        if (inPresets)
+        {
+            // 保持按钮可见以避免布局跳动，但不允许在预设页整理或添加。
+            pencil.IsEnabled = plus.IsEnabled = false;
+            ToolTipService.SetToolTip(pencil, "预设模式在代码中维护");
+            ToolTipService.SetToolTip(plus, "预设模式在代码中维护");
+        }
+        header.Children.Add(pencil);
+        header.Children.Add(plus);
         var more = Glyph("\uE712", "更多选项", () => { });
         more.Flyout = Options();
         header.Children.Add(more);
-        var grid = new Grid { RowSpacing = 4 };
-        for (int i = 0; i < 5; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-        for (int i = 0; i < Items.Count; i++)
+        if (inPresets) PresetList();
+        else
         {
-            if (i % 5 == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            var tile = Tile(Items[i], i);
-            Put(grid, tile, i / 5, i % 5);
-            tiles.Add(tile);
+            var grid = new Grid { RowSpacing = 4, VerticalAlignment = Vertical.Top };
+            for (int i = 0; i < 5; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < Items.Count; i++)
+            {
+                if (i % 5 == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var tile = Tile(Items[i], i);
+                Put(grid, tile, i / 5, i % 5);
+                tiles.Add(tile);
+            }
+            if (Items.Count == 0)
+            {
+                var empty = new StackPanel { Spacing = 10, VerticalAlignment = Vertical.Center, HorizontalAlignment = Horizontal.Center };
+                var first = library.Groups.All(g => g.Items.Count == 0);
+                var title = Text(first ? "把常用应用收进一格" : "还没有添加应用", 17, true);
+                title.HorizontalAlignment = Horizontal.Center;
+                empty.Children.Add(title);
+                var hint = Text(first ? "勾选已有入口，试开后再手动取消固定。" : "从应用库选择，或拖入快捷方式。", 13);
+                hint.Opacity = .75; hint.HorizontalAlignment = Horizontal.Center;
+                empty.Children.Add(hint);
+                var actions = Row(8); actions.HorizontalAlignment = Horizontal.Center; actions.Margin = new Thickness(0, 6, 0, 0);
+                actions.Children.Add(Btn("任务栏候选", () => Pick(0), true));
+                actions.Children.Add(Btn("应用库", () => Pick(1)));
+                empty.Children.Add(actions);
+                body.Children.Add(empty);
+            }
+            else body.Children.Add(new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         }
-        if (Items.Count == 0)
-        {
-            var empty = new StackPanel { Spacing = 10, VerticalAlignment = Vertical.Center, HorizontalAlignment = Horizontal.Center };
-            var first = library.Groups.All(g => g.Items.Count == 0);
-            var title = Text(first ? "把常用应用收进一格" : "还没有添加应用", 17, true);
-            title.HorizontalAlignment = Horizontal.Center;
-            empty.Children.Add(title);
-            var hint = Text(first ? "勾选已有入口，试开后再手动取消固定。" : "从应用库选择，或拖入快捷方式。", 13);
-            hint.Opacity = .75; hint.HorizontalAlignment = Horizontal.Center;
-            empty.Children.Add(hint);
-            var actions = Row(8); actions.HorizontalAlignment = Horizontal.Center; actions.Margin = new Thickness(0, 6, 0, 0);
-            actions.Children.Add(Btn("任务栏候选", () => Pick(0), true));
-            actions.Children.Add(Btn("应用库", () => Pick(1)));
-            empty.Children.Add(actions);
-            body.Children.Add(empty);
-        }
-        else body.Children.Add(new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         if (edit)
         {
             var tools = Row();
@@ -257,25 +272,129 @@ internal sealed partial class PanelWindow : Window
         else if (pinMode) Bottom(Text("固定后，即可从任务栏打开", 12), Btn("完成", () => { pinMode = false; Hide(); }, true));
         Info(message);
         SizeHome();
+
+        void Add(string name, bool active, Action select)
+        {
+            var tab = Btn(name, select);
+            tab.MaxWidth = 108;
+            tab.Content = Text(name, 13, active);
+            tab.BorderThickness = new Thickness(0);
+            tab.Background = new SolidColorBrush(active ? Color.FromArgb(45, 14, 169, 146) : Microsoft.UI.Colors.Transparent);
+            ToolTipService.SetToolTip(tab, name);
+            AutomationProperties.SetName(tab, name);
+            tabs.Children.Add(tab);
+        }
+    }
+
+    void PresetList()
+    {
+        var list = new StackPanel { Spacing = 8 };
+        foreach (var preset in PresetRegistry.All)
+        {
+            var card = PresetCard(preset);
+            list.Children.Add(card);
+            tiles.Add(card);
+        }
+        body.Children.Add(new ScrollViewer
+        {
+            Content = list,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
+    }
+
+    Button PresetCard(PresetDefinition preset)
+    {
+        var card = new Button
+        {
+            Padding = new Thickness(12, 10, 12, 10),
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.FromArgb(26, 120, 170, 190)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(48, 120, 170, 190)),
+            HorizontalAlignment = Horizontal.Stretch,
+            HorizontalContentAlignment = Horizontal.Stretch,
+            MinHeight = 58
+        };
+        var layout = new Grid { ColumnSpacing = 12 };
+        layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var badge = new Border
+        {
+            Width = 36, Height = 36,
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(Color.FromArgb(38, 14, 169, 146)),
+            VerticalAlignment = Vertical.Center,
+            Child = new FontIcon { Glyph = preset.Glyph, FontSize = 18, HorizontalAlignment = Horizontal.Center }
+        };
+        var texts = new StackPanel { Spacing = 2, VerticalAlignment = Vertical.Center };
+        texts.Children.Add(Text(preset.Name, 14, true));
+        var description = Text(preset.Description, 12);
+        description.Opacity = .72;
+        description.TextWrapping = TextWrapping.Wrap;
+        description.MaxLines = 2;
+        texts.Children.Add(description);
+        var run = new FontIcon
+        {
+            Glyph = "\uE768", FontSize = 16, Opacity = .7,
+            VerticalAlignment = Vertical.Center
+        };
+        Put(layout, badge, 0, 0);
+        Put(layout, texts, 0, 1);
+        Put(layout, run, 0, 2);
+        card.Content = layout;
+        AutomationProperties.SetName(card, preset.Name);
+        ToolTipService.SetToolTip(card, preset.Description);
+        card.Click += (_, _) => RunPreset(preset, card);
+        return card;
+    }
+
+    async void RunPreset(PresetDefinition preset, Button card)
+    {
+        if (busy) return;
+        SetBusy(true);
+        foreach (var tile in tiles) tile.IsEnabled = false;
+        card.IsEnabled = false;
+        Info("正在执行「" + preset.Name + "」…");
+        SizeHome();
+        PresetRunResult? result = null;
+        Exception? failure = null;
+        try { result = await Task.Run(() => presets.RunAsync(preset)); }
+        catch (Exception e) { failure = e; }
+        finally { SetBusy(false); }
+        if (failure != null)
+        {
+            Program.Log(failure);
+            Home(false, "执行「" + preset.Name + "」时出错。" + failure.Message);
+            return;
+        }
+        if (result!.Succeeded) { Hide(); return; }
+        var message = result.Summary + " " + string.Join("；", result.Errors);
+        Program.Log(new InvalidOperationException(message));
+        Home(false, message);
     }
 
     void SizeHome()
     {
-        int area = Items.Count == 0 ? 168 : Math.Clamp((Items.Count + 4) / 5, 1, 4) * 84;
+        int area = Placement.HomeArea(library.Groups.Select(g => g.Items.Count));
         Fit(432, 92 + area + (notice.Visibility == Visibility.Visible ? 50 : 0) + (edit || pinMode ? 44 : 0));
     }
 
     MenuFlyout Options()
     {
         var menu = new MenuFlyout();
-        for (int i = 0; i < library.Groups.Count; i++)
+        menu.Items.Add(MenuItem($"{library.Groups[0].Name}    {library.Groups[0].Items.Count}", () => { inPresets = false; group = 0; Home(edit); }));
+        menu.Items.Add(MenuItem($"预设    {PresetRegistry.All.Count}", () => { inPresets = true; edit = false; group = 0; Home(); }));
+        for (int i = 1; i < library.Groups.Count; i++)
         {
             int idx = i;
-            menu.Items.Add(MenuItem($"{library.Groups[i].Name}    {library.Groups[i].Items.Count}", () => { group = idx; Home(edit); }));
+            menu.Items.Add(MenuItem($"{library.Groups[i].Name}    {library.Groups[i].Items.Count}", () => { inPresets = false; group = idx; Home(edit); }));
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuItem("新建分组", () => GroupDialog(false)));
-        if (group != 0)
+        if (!inPresets && group != 0)
         {
             menu.Items.Add(MenuItem("重命名分组", () => GroupDialog(true)));
             if (Items.Count == 0) menu.Items.Add(MenuItem("删除空分组", () => Change(() => library.RemoveGroup(group))));
@@ -314,7 +433,7 @@ internal sealed partial class PanelWindow : Window
             if (await dialog.ShowAsync() == ContentDialogResult.Primary)
             {
                 if (rename) library.RenameGroup(group, box.Text);
-                else { library.AddGroup(box.Text); group = library.Groups.Count - 1; }
+                else { library.AddGroup(box.Text); group = library.Groups.Count - 1; inPresets = false; }
             }
             Home(edit);
         }
@@ -404,7 +523,10 @@ internal sealed partial class PanelWindow : Window
         }
         if (picking) return;
         var index = tiles.FindIndex(t => t.FocusState != FocusState.Unfocused);
-        int step = e.Key switch { VirtualKey.Left => -1, VirtualKey.Right => 1, VirtualKey.Down => 5, VirtualKey.Up => -5, _ => 0 };
+        // 预设卡片单列排列，四个方向都按 1 移动；普通分组保持 5 列的网格步长。
+        int step = inPresets
+            ? e.Key switch { VirtualKey.Left => -1, VirtualKey.Right => 1, VirtualKey.Down => 1, VirtualKey.Up => -1, _ => 0 }
+            : e.Key switch { VirtualKey.Left => -1, VirtualKey.Right => 1, VirtualKey.Down => 5, VirtualKey.Up => -5, _ => 0 };
         if (index >= 0 && step != 0 && index + step >= 0 && index + step < tiles.Count)
         {
             tiles[index + step].Focus(FocusState.Keyboard); e.Handled = true;

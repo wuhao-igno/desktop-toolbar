@@ -46,6 +46,34 @@ internal sealed partial class PanelWindow
             await Until(()=>!busy,"保存入口");
             if(Items.Count!=1 || tiles.Count!=1)throw new Exception("主面板未显示新入口 "+notice.Text);
             File.Delete(link);
+            // 预设页与常用页共用 SizeHome()，切换时高度和位置必须完全一致；这里不触发真实预设执行。
+            Home();
+            await Task.Delay(50);
+            var (yp, hp) = (AppWindow.Position.Y, AppWindow.Size.Height);
+            inPresets = true; Home();
+            await Task.Delay(80);
+            if (!inPresets || edit) throw new Exception("预设模式状态错误");
+            if (tiles.Count != PresetRegistry.All.Count) throw new Exception($"预设卡片未渲染：{tiles.Count}");
+            if (AppWindow.Size.Height != hp || AppWindow.Position.Y != yp)
+                throw new Exception($"切到预设后高度或位置变化：({yp},{hp}) -> ({AppWindow.Position.Y},{AppWindow.Size.Height})");
+            inPresets = false; group = 0; Home();
+            await Task.Delay(80);
+            if (AppWindow.Size.Height != hp || AppWindow.Position.Y != yp)
+                throw new Exception($"切回常用后高度或位置变化：({yp},{hp}) -> ({AppWindow.Position.Y},{AppWindow.Size.Height})");
+            library.Add(1, Enumerable.Range(0, 11).Select(i => new Entry($"smoke-{i}", $"测试{i}", "exe", copy, $"smoke-key-{i}")));
+            group = 0; Home();
+            await Task.Delay(50);
+            var (y0, h0) = (AppWindow.Position.Y, AppWindow.Size.Height);
+            group = 1; Home();
+            await Task.Delay(50);
+            var (y1, h1) = (AppWindow.Position.Y, AppWindow.Size.Height);
+            group = 2; Home();
+            await Task.Delay(50);
+            var (y2, h2) = (AppWindow.Position.Y, AppWindow.Size.Height);
+            if (h0 != 92 + 252 || h0 != h1 || h1 != h2 || y0 != y1 || y1 != y2)
+                throw new Exception($"切分组后高度或位置变化：({y0},{h0}) -> ({y1},{h1}) -> ({y2},{h2})");
+            library.Undo();
+            group = 0;
             Home(true);
             await Task.Delay(100);
             Home();
@@ -56,7 +84,7 @@ internal sealed partial class PanelWindow
             var result=File.ReadAllText(launched);
             if(result!="ok")throw new Exception(result);
             if(visible || new Library(Program.Data).Groups[0].Items.Count!=1)throw new Exception("收起或重新读取失败");
-            File.WriteAllText(file,"原生窗口验收通过：打开候选、应用库搜索、预览去重、独立副本、整理、启动、收起、重新读取。");
+            File.WriteAllText(file,"原生窗口验收通过：打开候选、应用库搜索、预览去重、独立副本、预设页高度、整理、启动、收起、重新读取。");
         }
         catch(Exception e)
         {

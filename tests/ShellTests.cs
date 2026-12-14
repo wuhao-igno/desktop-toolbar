@@ -49,6 +49,17 @@ static class ShellTests
             .SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }), "Shell 图标未保存为 PNG");
         Check(VisibleIcon(saved.IconPath), "图标不应为全透明");
         Check(launcher.GetIcon(saved) == saved.IconPath, "无法复用图标缓存");
+        LaunchPlan plan = launcher.ResolveLaunch(saved);
+        Check(plan.Target.Equals(exe, StringComparison.OrdinalIgnoreCase), "启动应直接指向目标程序而不是快捷方式副本");
+        Check(plan.Arguments == "a b", "启动参数未保留");
+        Check(plan.WorkingDirectory == root, "启动工作目录未保留");
+        Check(plan.WindowStyle == System.Diagnostics.ProcessWindowStyle.Normal, "默认窗口状态解析错误");
+        Entry maximized = launcher.Import(launcher.FromFile(Link("最大化快捷方式", exe, "x", root, 3)));
+        Check(launcher.ResolveLaunch(maximized).WindowStyle == System.Diagnostics.ProcessWindowStyle.Maximized,
+            "最大化窗口状态未保留");
+        Entry minimized = launcher.Import(launcher.FromFile(Link("最小化快捷方式", exe, "y", root, 7)));
+        Check(launcher.ResolveLaunch(minimized).WindowStyle == System.Diagnostics.ProcessWindowStyle.Minimized,
+            "最小化窗口状态未保留");
         Reject(() => launcher.Import(link));
         Reject(() => launcher.Import(app with { Target = script }));
         Reject(() => launcher.Import(app with { Kind = "app", Target = "bad/path" }));
@@ -70,7 +81,7 @@ static class ShellTests
             Check(appIcons > 0 || packaged.Count == 0, "无法提取应用包图标");
         }
 
-        string Link(string name, string target, string args, string? work = null)
+        string Link(string name, string target, string args, string? work = null, int windowStyle = 1)
         {
             string path = Path.Combine(root, name + ".lnk");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
@@ -80,6 +91,7 @@ static class ShellTests
                 shortcut.TargetPath = target;
                 shortcut.Arguments = args;
                 shortcut.WorkingDirectory = work ?? root;
+                shortcut.WindowStyle = windowStyle;
                 shortcut.Save();
                 return path;
             }
