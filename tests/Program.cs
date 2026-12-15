@@ -30,6 +30,7 @@ internal static class Program
             }
             Console.WriteLine("工作区与多屏边界及分组固定高度通过");
             LibraryTests.Run(Directory.CreateDirectory(Path.Combine(dir,"library")).FullName);
+            ReorderTests.Run(Directory.CreateDirectory(Path.Combine(dir,"reorder")).FullName);
             PresetTests.Run(Directory.CreateDirectory(Path.Combine(dir,"presets")).FullName);
             ShellTests.Run(Directory.CreateDirectory(Path.Combine(dir,"shell")).FullName);
             Console.WriteLine("全部通过");

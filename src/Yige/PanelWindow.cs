@@ -1,4 +1,5 @@
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -6,9 +7,11 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Graphics;
 using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 using WinRT.Interop;
 using Horizontal = Microsoft.UI.Xaml.HorizontalAlignment;
 using Vertical = Microsoft.UI.Xaml.VerticalAlignment;
@@ -31,11 +34,10 @@ internal sealed partial class PanelWindow : Window
     bool visible, edit, picking, busy, pinMode, exiting, inPresets;
     int group, dialogDepth;
     long hiddenAt;
-    string? dragging;
     CancellationTokenSource lifetime = new();
     string GroupName => library.Groups[group].Name;
     IReadOnlyList<Entry> Items => library.Groups[group].Items;
-    bool Keep => picking || edit || busy || dialogDepth > 0 || pinMode;
+    bool Keep => picking || edit || busy || dialogDepth > 0 || pinMode || isDragging || isSettling;
 
     internal PanelWindow()
     {
@@ -62,6 +64,12 @@ internal sealed partial class PanelWindow : Window
         Put(root, body, 1);
         Put(root, notice, 2);
         Put(root, footer, 3);
+        Grid.SetRowSpan(dragLayer, 4);
+        root.Children.Add(dragLayer);
+        root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(RootPointerMoved), true);
+        root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(RootPointerReleased), true);
+        root.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(RootPointerCanceled), true);
+        root.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(RootPointerCaptureLost), true);
         notice.TextWrapping = TextWrapping.Wrap;
         notice.MaxLines = 2;
         notice.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -104,6 +112,7 @@ internal sealed partial class PanelWindow : Window
     void Hide(bool lost = false)
     {
         if (!visible || busy || dialogDepth > 0) return;
+        CancelDragImmediate();
         hiddenAt = lost ? Environment.TickCount64 : 0;
         visible = false;
         lifetime.Cancel();
@@ -129,6 +138,7 @@ internal sealed partial class PanelWindow : Window
 
     void Reset()
     {
+        CancelDragImmediate();
         lifetime.Cancel();
         lifetime.Dispose();
         lifetime = new();
@@ -137,6 +147,14 @@ internal sealed partial class PanelWindow : Window
         footer.Children.Clear();
         footer.Visibility = Visibility.Collapsed;
         tiles.Clear();
+        groupTabs.Clear();
+        tabBaseBackgrounds.Clear();
+        tileGrid = null;
+        tileScroll = null;
+        dropSlot = null;
+        undoButton = null;
+        moreButton = null;
+        ClearAllAnimations();
         Info(null);
     }
 
@@ -197,12 +215,12 @@ internal sealed partial class PanelWindow : Window
         group = Math.Clamp(group, 0, library.Groups.Count - 1);
         var tabs = Row(3);
         // 视觉顺序：[常用] [预设] [开发] [工具]…
-        Add(library.Groups[0].Name, !inPresets && group == 0, () => { inPresets = false; group = 0; Home(edit); });
+        Add(library.Groups[0].Name, !inPresets && group == 0, () => { inPresets = false; group = 0; Home(edit); }, 0);
         Add("预设", inPresets, () => { inPresets = true; edit = false; group = 0; Home(); });
         for (int i = 1; i < library.Groups.Count; i++)
         {
             int index = i;
-            Add(library.Groups[i].Name, !inPresets && group == index, () => { inPresets = false; group = index; Home(edit); });
+            Add(library.Groups[i].Name, !inPresets && group == index, () => { inPresets = false; group = index; Home(edit); }, index);
         }
         var tabScroll = new ScrollViewer
         {
@@ -229,12 +247,30 @@ internal sealed partial class PanelWindow : Window
         header.Children.Add(plus);
         var more = Glyph("\uE712", "更多选项", () => { });
         more.Flyout = Options();
+        moreButton = more;
         header.Children.Add(more);
         if (inPresets) PresetList();
         else
         {
-            var grid = new Grid { RowSpacing = 4, VerticalAlignment = Vertical.Top };
+            var grid = new Grid { RowSpacing = TileGap, VerticalAlignment = Vertical.Top };
             for (int i = 0; i < 5; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var slot = new Border
+            {
+                Width = TileWidth,
+                Height = TileHeight,
+                CornerRadius = new CornerRadius(9),
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed,
+                Background = new SolidColorBrush(Color.FromArgb(24, 14, 169, 146)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(110, 14, 169, 146)),
+                BorderThickness = new Thickness(1.5),
+                HorizontalAlignment = Horizontal.Center,
+                VerticalAlignment = Vertical.Top,
+                RenderTransform = new CompositeTransform()
+            };
+            Canvas.SetZIndex(slot, -1);
+            dropSlot = slot;
+            grid.Children.Add(slot);
             for (int i = 0; i < Items.Count; i++)
             {
                 if (i % 5 == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -258,22 +294,33 @@ internal sealed partial class PanelWindow : Window
                 empty.Children.Add(actions);
                 body.Children.Add(empty);
             }
-            else body.Children.Add(new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            else
+            {
+                tileGrid = grid;
+                var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+                scroll.ViewChanged += (_, _) =>
+                {
+                    if (dragPhase == DragPhase.Dragging) UpdateDragPosition(lastRootPoint);
+                };
+                tileScroll = scroll;
+                body.Children.Add(scroll);
+            }
         }
         if (edit)
         {
             var tools = Row();
             var undo = Btn("撤销", () => Change(library.Undo));
             undo.IsEnabled = library.CanUndo;
+            undoButton = undo;
             tools.Children.Add(undo);
             tools.Children.Add(Btn("完成", () => Home(), true));
-            Bottom(Text("拖动排序，点图标可移动或移除", 12), tools);
+            Bottom(Text("拖动排序或拖到分组，点图标更多操作", 12), tools);
         }
         else if (pinMode) Bottom(Text("固定后，即可从任务栏打开", 12), Btn("完成", () => { pinMode = false; Hide(); }, true));
         Info(message);
         SizeHome();
 
-        void Add(string name, bool active, Action select)
+        void Add(string name, bool active, Action select, int groupIndex = -1)
         {
             var tab = Btn(name, select);
             tab.MaxWidth = 108;
@@ -283,6 +330,11 @@ internal sealed partial class PanelWindow : Window
             ToolTipService.SetToolTip(tab, name);
             AutomationProperties.SetName(tab, name);
             tabs.Children.Add(tab);
+            if (groupIndex >= 0)
+            {
+                groupTabs.Add((tab, groupIndex));
+                tabBaseBackgrounds[tab] = tab.Background;
+            }
         }
     }
 
@@ -451,15 +503,16 @@ internal sealed partial class PanelWindow : Window
     {
         var tile = new Button
         {
-            Width = 77,
-            Height = 79,
+            Width = TileWidth,
+            Height = TileHeight,
             Padding = new Thickness(2),
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             HorizontalAlignment = Horizontal.Center,
-            CanDrag = edit,
-            AllowDrop = edit
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new CompositeTransform(),
+            Tag = entry
         };
         var stack = new StackPanel { Spacing = 5, HorizontalAlignment = Horizontal.Center };
         stack.Children.Add(Icon(entry, 35));
@@ -468,21 +521,15 @@ internal sealed partial class PanelWindow : Window
         tile.Content = stack;
         AutomationProperties.SetName(tile, entry.Name);
         ToolTipService.SetToolTip(tile, entry.Name);
-        var menu = EntryMenu(entry, index);
-        tile.ContextFlyout = menu;
-        tile.Click += (_, _) => { if (edit) menu.ShowAt(tile); else Launch(entry, tile); };
-        if (edit)
+        tile.ContextFlyout = EntryMenu(entry, index);
+        tile.Click += (_, _) =>
         {
-            tile.DragStarting += (_, a) => { dragging = entry.Id; a.Data.SetText(entry.Id); a.AllowedOperations = DataPackageOperation.Move; };
-            tile.DropCompleted += (_, _) => dragging = null;
-            tile.DragOver += (_, a) => { if (dragging != null) { a.AcceptedOperation = DataPackageOperation.Move; a.Handled = true; } };
-            tile.Drop += (_, a) =>
-            {
-                if (dragging is not string id) return;
-                a.Handled = true; dragging = null;
-                if (id != entry.Id) Change(() => library.Move(id, group, index));
-            };
-        }
+            if (suppressClickTile == tile) return;
+            if (tiles.IndexOf(tile) < 0) return;
+            if (edit) tile.ContextFlyout?.ShowAt(tile);
+            else if (tile.Tag is Entry item) Launch(item, tile);
+        };
+        tile.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TilePointerPressed), true);
         return tile;
     }
 
@@ -518,10 +565,21 @@ internal sealed partial class PanelWindow : Window
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
-            if (picking || edit) Home(); else Hide();
+            if (dragPhase == DragPhase.Pending) CancelPending();
+            else if (dragPhase != DragPhase.None) CancelDragImmediate();
+            else if (picking || edit) Home();
+            else Hide();
             return;
         }
+        if (dragPhase == DragPhase.Pending || dragPhase == DragPhase.Dragging || dragPhase == DragPhase.Settling) return;
         if (picking) return;
+        if (e.Key == VirtualKey.Z && !inPresets && library.CanUndo
+            && (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0)
+        {
+            e.Handled = true;
+            Change(library.Undo);
+            return;
+        }
         var index = tiles.FindIndex(t => t.FocusState != FocusState.Unfocused);
         // 预设卡片单列排列，四个方向都按 1 移动；普通分组保持 5 列的网格步长。
         int step = inPresets
