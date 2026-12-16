@@ -21,6 +21,7 @@ public interface IFlClashHost
     bool Running(string process);
     void Stop(string process);
     void Start(string path);
+    Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct);
     Task<bool> ListeningAsync(int port, CancellationToken ct);
 }
 
@@ -215,15 +216,20 @@ public sealed class FlClashProxyController
             return StepOutcome.Fail("无法启动 FlClash：" + e.Message);
         }
 
+        // 启动后马上等主窗口出现并收起到托盘；等待端口就绪期间不再弹出前台窗口。
+        var hide = _host.SendToTrayWhenReadyAsync(ProcessName, ct);
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < ReadyTimeout)
         {
             ct.ThrowIfCancellationRequested();
             await Task.Delay(250, ct);
-            if (await _host.ListeningAsync(port, ct))
-                return StepOutcome.Ok($"FlClash 代理服务已启动（127.0.0.1:{port}）。");
+            if (!await _host.ListeningAsync(port, ct)) continue;
+            if (!await hide)
+                return StepOutcome.Fail("FlClash 已启动并监听端口，但窗口未能自动收起，请手动关闭一次或检查其关闭到托盘设置。");
+            return StepOutcome.Ok($"FlClash 代理服务已启动（127.0.0.1:{port}）。");
         }
 
+        await hide;
         return StepOutcome.Fail($"FlClash 已启动，但代理端口 {port} 未就绪，请检查 FlClash 订阅配置。");
     }
 
@@ -282,6 +288,9 @@ public sealed class WindowsFlClashHost : IFlClashHost
         UseShellExecute = true,
         WorkingDirectory = Path.GetDirectoryName(path)!
     });
+
+    public Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct) =>
+        PresetWindow.SendToTrayWhenReadyAsync(process, ct);
 
     public Task<bool> ListeningAsync(int port, CancellationToken ct) => FlClashProxyController.ListeningAsync(port, ct);
 }

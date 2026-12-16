@@ -31,6 +31,19 @@ internal static class Program
         catch { }
     }
 
+    // 由当前实例在退出前调用：新进程会等待当前 PID 退出后取得互斥锁。
+    internal static void StartRestartedInstance()
+    {
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("找不到一格的可执行文件。");
+        var start = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = AppContext.BaseDirectory
+        };
+        foreach (var arg in RestartHandoff.WaitArguments(Environment.ProcessId)) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("无法启动新的一格。");
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -49,6 +62,20 @@ internal static class Program
 #endif
             // 从 Electron 开发工具启动时，避免让后续桌面应用误入 Node.js 模式。仅修改本进程。
             Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", null, EnvironmentVariableTarget.Process);
+            if (RestartHandoff.TryParseWait(args, out int previousPid, out var remaining))
+            {
+                args = remaining;
+                try
+                {
+                    using var previous = Process.GetProcessById(previousPid);
+                    if (!previous.WaitForExit(10000))
+                    {
+                        Log(new TimeoutException("重启一格时等待旧实例退出超时。"));
+                        return 1;
+                    }
+                }
+                catch (ArgumentException) { /* 旧实例已经退出。 */ }
+            }
             Initial = args.FirstOrDefault() ?? "";
             using var mutex = new Mutex(true, @"Local\" + Channel, out var first);
             if (!first)

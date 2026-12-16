@@ -14,6 +14,7 @@ internal static class PresetTests
         PatchSharedPreferences();
         AtomicWrite(tempDir);
         ControllerFlow(tempDir);
+        BackgroundLaunch();
         Runner();
         Candidates(tempDir);
         Registry();
@@ -129,7 +130,8 @@ internal static class PresetTests
         var fast = new FlClashProxyController(fastHost, prefs, fakeExe)
             .EnsureRunningWithProxyEnabledAsync(CancellationToken.None).GetAwaiter().GetResult();
         Check(fast.Succeeded, "幂等快路径应成功：" + fast.Message);
-        Check(fastHost.Stopped.Count == 0 && fastHost.Started.Count == 0, "幂等快路径不应重启 FlClash");
+        Check(fastHost.Stopped.Count == 0 && fastHost.Started.Count == 0 && fastHost.Trayed.Count == 0,
+            "幂等快路径不应重启 FlClash 或收起用户已打开的窗口");
 
         // 2. 重启生效路径：运行中但端口未监听 -> 停进程、仅开启 autoRun（保持 systemProxy=false）、启动并等待端口就绪。
         File.WriteAllText(prefs, Outer(Inner(autoRun: false, systemProxy: false)));
@@ -139,8 +141,44 @@ internal static class PresetTests
         Check(restarted.Succeeded, "重启生效路径应成功：" + restarted.Message);
         Check(restartHost.Stopped.Contains(FlClashProxyController.ProcessName), "应先停止旧 FlClash 进程");
         Check(restartHost.Started.SequenceEqual([fakeExe]), "应重新启动 FlClash");
+        Check(restartHost.Trayed.SequenceEqual([FlClashProxyController.ProcessName]), "重启后的 FlClash 应自动收起到托盘");
         var updated = FlClashProxyController.ReadSharedPreferences(File.ReadAllText(prefs));
         Check(updated is { AutoRun: true, SystemProxy: false }, "应仅开启 autoRun，保持 systemProxy 为 false");
+
+        // 3. 已监听端口但窗口没能收起：应明确报告失败，而不是假装后台启动成功。
+        File.WriteAllText(prefs, Outer(Inner(autoRun: true, systemProxy: false)));
+        var stuckHost = new FakeFlClashHost { IsRunning = false, IsListening = false, TrayResult = false };
+        var stuck = new FlClashProxyController(stuckHost, prefs, fakeExe)
+            .EnsureRunningWithProxyEnabledAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Check(!stuck.Succeeded && stuck.Message.Contains("未能"), "窗口未收起时应报告未完成");
+    }
+
+    private static void BackgroundLaunch()
+    {
+        var path = @"C:\Program Files\Clash Verge\clash-verge.exe";
+        var step = new LaunchAppStep("Clash Verge", [path], processes: ["clash-verge"], startInBackground: true);
+
+        // 冷启动：启动后等待主窗口并收起到托盘。
+        var cold = new FakeEnvironment();
+        cold.Existing.Add(path);
+        var started = step.ExecuteAsync(cold, CancellationToken.None).GetAwaiter().GetResult();
+        Check(started.Succeeded && cold.Started.SequenceEqual([path]), "后台启动应启动程序");
+        Check(cold.Trayed.SequenceEqual(["clash-verge"]), "后台启动后应把主窗口收起到托盘");
+
+        // 托盘中已运行：再次 Shell 启动会显示窗口，所以必须跳过启动。
+        var warm = new FakeEnvironment();
+        warm.Existing.Add(path);
+        warm.Running.Add("clash-verge");
+        var skipped = step.ExecuteAsync(warm, CancellationToken.None).GetAwaiter().GetResult();
+        Check(skipped.Succeeded && warm.Started.Count == 0 && warm.Trayed.Count == 0,
+            "已运行的后台代理不应被再次启动或唤起窗口");
+
+        // 隐藏失败应显式报错。
+        var stuck = new FakeEnvironment();
+        stuck.Existing.Add(path);
+        stuck.TrayResult = false;
+        var failed = step.ExecuteAsync(stuck, CancellationToken.None).GetAwaiter().GetResult();
+        Check(!failed.Succeeded && failed.Message.Contains("未能"), "窗口未能收起时应报告失败");
     }
 
     private sealed class FakeFlClashHost : IFlClashHost
@@ -149,6 +187,8 @@ internal static class PresetTests
         public bool IsListening;
         public List<string> Stopped { get; } = [];
         public List<string> Started { get; } = [];
+        public List<string> Trayed { get; } = [];
+        public bool TrayResult = true;
 
         public bool Running(string process) => IsRunning;
         public void Stop(string process) { Stopped.Add(process); IsRunning = false; IsListening = false; }
@@ -157,6 +197,11 @@ internal static class PresetTests
             Started.Add(path);
             IsRunning = true;
             IsListening = true;
+        }
+        public Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct)
+        {
+            Trayed.Add(process);
+            return Task.FromResult(TrayResult);
         }
         public Task<bool> ListeningAsync(int port, CancellationToken ct) => Task.FromResult(IsListening);
     }
@@ -258,7 +303,9 @@ internal static class PresetTests
         var clash = (LaunchAppStep)preset.Steps[0];
         Check(clash.Candidates.Any(path => path.Contains(@"\Clash Verge\clash-verge.exe")), "Clash Verge 候选路径缺失");
         Check(clash.Candidates.Any(path => path.EndsWith("Clash Verge.lnk")), "Clash Verge 快捷方式候选缺失");
-        Check(!clash.ActivateIfRunning, "Clash Verge 应直接通过 Shell 启动");
+        Check(clash.StartInBackground, "Clash Verge 应在后台启动");
+        Check(clash.Processes.Contains("clash-verge"), "Clash Verge 进程名缺失");
+        Check(!clash.ActivateIfRunning, "Clash Verge 不应激活已有窗口");
 
         var t3 = (LaunchAppStep)preset.Steps[1];
         Check(t3.ActivateIfRunning, "T3 Code 应优先激活已运行窗口");
@@ -282,6 +329,8 @@ internal static class PresetTests
         public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<string> Started { get; } = [];
         public List<string> Activated { get; } = [];
+        public List<string> Trayed { get; } = [];
+        public bool TrayResult = true;
 
         public string Expand(string value) => value;
         public bool Exists(string path) => Existing.Contains(path);
@@ -289,6 +338,11 @@ internal static class PresetTests
         public bool IsRunning(string process) => Running.Contains(process);
         public bool Activate(string process) { Activated.Add(process); return true; }
         public void Start(string path) => Started.Add(path);
+        public Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct)
+        {
+            Trayed.Add(process);
+            return Task.FromResult(TrayResult);
+        }
         public Task<StepOutcome> EnsureFlClashProxyAsync(CancellationToken ct) => Task.FromResult(StepOutcome.Ok("系统代理已开启"));
     }
 

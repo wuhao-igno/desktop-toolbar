@@ -7,7 +7,7 @@
     <!-- ICE91 仅提醒文件不会复制给其他用户。本产品限定每用户安装。
          ICE03 由下方目标单独执行，限定可接受的 WinUI 语言表差异。 -->
     <SuppressIces>ICE91;ICE03</SuppressIces>
-    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.7</ProductVersion>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.9</ProductVersion>
     <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildThisFileDirectory)..\out\publish</PublishDir>
     <AppIcon Condition="'$(AppIcon)' == ''">$(MSBuildThisFileDirectory)..\src\Yige\Assets\Yige.ico</AppIcon>
     <DefineConstants>ProductVersion=$(ProductVersion);AppIcon=$(AppIcon);PublishDir=$(PublishDir)</DefineConstants>

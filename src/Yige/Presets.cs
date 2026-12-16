@@ -22,6 +22,7 @@ public interface IPresetEnvironment
     bool IsRunning(string process);
     bool Activate(string process);
     void Start(string path);
+    Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct);
     Task<StepOutcome> EnsureFlClashProxyAsync(CancellationToken ct);
 }
 
@@ -42,15 +43,19 @@ public sealed class LaunchAppStep : IPresetStep
     public IReadOnlyList<string> Candidates { get; }
     public IReadOnlyList<string> Processes { get; }
     public bool ActivateIfRunning { get; }
+    public bool StartInBackground { get; }
     public IReadOnlyList<string> Excludes { get; }
 
     public LaunchAppStep(string name, IReadOnlyList<string> candidates, IReadOnlyList<string>? processes = null,
-        bool activateIfRunning = false, IReadOnlyList<string>? excludes = null)
+        bool activateIfRunning = false, IReadOnlyList<string>? excludes = null, bool startInBackground = false)
     {
         Name = name;
         Candidates = candidates;
         Processes = processes ?? [];
         ActivateIfRunning = activateIfRunning;
+        StartInBackground = startInBackground;
+        if (startInBackground && Processes.Count == 0)
+            throw new ArgumentException("后台启动需要提供进程名。", nameof(processes));
         // 目录通配常常会碰到卸载程序，默认排除。
         Excludes = excludes ?? ["Uninstall*"];
     }
@@ -85,9 +90,7 @@ public sealed class LaunchAppStep : IPresetStep
         return false;
     }
 
-    public Task<StepOutcome> ExecuteAsync(IPresetEnvironment env, CancellationToken ct) => Task.FromResult(Execute(env, ct));
-
-    StepOutcome Execute(IPresetEnvironment env, CancellationToken ct)
+    public async Task<StepOutcome> ExecuteAsync(IPresetEnvironment env, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var path = Resolve(env).FirstOrDefault();
@@ -99,6 +102,9 @@ public sealed class LaunchAppStep : IPresetStep
                 if (env.IsRunning(process) && env.Activate(process))
                     return StepOutcome.Ok($"已切换到正在运行的{Name}。");
             }
+        // 已在托盘中运行的代理不能再次 Shell 启动：单实例应用会把主窗口重新显示出来。
+        if (StartInBackground && Processes.Any(env.IsRunning))
+            return StepOutcome.Ok($"{Name}已在后台运行。");
         try
         {
             env.Start(path);
@@ -106,6 +112,12 @@ public sealed class LaunchAppStep : IPresetStep
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             return StepOutcome.Fail($"无法启动{Name}：{e.Message}");
+        }
+        if (StartInBackground)
+        {
+            if (!await env.SendToTrayWhenReadyAsync(Processes[0], ct))
+                return StepOutcome.Fail($"{Name} 已启动，但窗口未能自动收起，请手动关闭一次或检查其关闭到托盘设置。");
+            return StepOutcome.Ok($"已在后台启动{Name}。");
         }
         return StepOutcome.Ok($"已启动{Name}。");
     }
@@ -225,6 +237,9 @@ public sealed class PresetEnvironment : IPresetEnvironment
         WorkingDirectory = Path.GetDirectoryName(path)!
     });
 
+    public Task<bool> SendToTrayWhenReadyAsync(string process, CancellationToken ct) =>
+        PresetWindow.SendToTrayWhenReadyAsync(process, ct);
+
     public Task<StepOutcome> EnsureFlClashProxyAsync(CancellationToken ct) => _flclash.Value.EnsureRunningWithProxyEnabledAsync(ct);
 }
 
@@ -248,16 +263,16 @@ public static class PresetRegistry
         new PresetDefinition(
             "dev-workspace",
             "开发工作台",
-            "打开 Clash Verge、FlClash、T3 Code，并启动 FlClash 代理服务（7890）",
+            "后台启动 Clash Verge、FlClash，打开 T3 Code，并启动 FlClash 代理服务（7890）",
             "\uE945",
             [
-                // Clash Verge 是单实例应用，最小化到托盘时直接 Shell 启动即可唤起或保持运行。
+                // 已在托盘中运行时不重复唤起；冷启动后自动收起到托盘。
                 new LaunchAppStep("Clash Verge",
                 [
                     @"%ProgramFiles%\Clash Verge\clash-verge.exe",
                     ProgramData + @"\Clash Verge.lnk",
                     UserPrograms + @"\Clash Verge.lnk"
-                ]),
+                ], processes: ["clash-verge"], startInBackground: true),
                 new LaunchAppStep("T3 Code",
                 [
                     @"%LOCALAPPDATA%\Programs\t3code\T3 Code (Nightly).exe",

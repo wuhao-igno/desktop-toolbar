@@ -80,7 +80,8 @@ internal sealed partial class PanelWindow : Window
         root.Drop += ExternalDrop;
         Activated += (_, a) =>
         {
-            if (a.WindowActivationState != WindowActivationState.Deactivated || Keep || !visible) return;
+            if (exiting || a.WindowActivationState != WindowActivationState.Deactivated || Keep || !visible) return;
+            // 重启/退出时新实例会很快取得前台；旧窗口这时已经在关闭，不能再调用 Hide。
             Hide(true);
         };
         AppWindow.Closing += (_, a) => { if (!exiting) { a.Cancel = true; Hide(); } };
@@ -123,6 +124,20 @@ internal sealed partial class PanelWindow : Window
     }
 
     void Quit() { exiting = true; lifetime.Cancel(); Application.Current.Exit(); }
+
+    void Restart()
+    {
+        try { Program.StartRestartedInstance(); }
+        catch (Exception e)
+        {
+            Program.Log(e);
+            Home(edit, "无法重启一格。" + e.Message);
+            return;
+        }
+        exiting = true;
+        lifetime.Cancel();
+        Application.Current.Exit();
+    }
 
     void Fit(int width, int height)
     {
@@ -461,6 +476,7 @@ internal sealed partial class PanelWindow : Window
         };
         menu.Items.Add(startup);
         menu.Items.Add(MenuItem("固定到任务栏…", () => Command(3)));
+        menu.Items.Add(MenuItem("重启一格", Restart));
         menu.Items.Add(MenuItem("退出一格", Quit));
         return menu;
     }
